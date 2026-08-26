@@ -1,0 +1,118 @@
+version: '3.8'
+
+services:
+  # ── 前端：React + TypeScript + Nginx ──
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: prd-frontend
+    ports:
+      - "3000:80"
+    depends_on:
+      - backend
+    environment:
+      - VITE_API_URL=http://localhost:8000
+    restart: unless-stopped
+    networks:
+      - prd-network
+
+  # ── 后端：FastAPI + LangGraph ──
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: prd-backend
+    ports:
+      - "8000:8000"
+    depends_on:
+      - redis
+      - postgres
+      - neo4j
+      - chroma
+    env_file:
+      - .env
+    volumes:
+      - ./backend:/app
+      - prd-exports:/app/exports
+    restart: unless-stopped
+    networks:
+      - prd-network
+
+  # ── 短期记忆：Redis ──
+  redis:
+    image: redis:7-alpine
+    container_name: prd-redis
+    ports:
+      - "6379:6379"
+    command: redis-server --appendonly yes
+    volumes:
+      - redis-data:/data
+    restart: unless-stopped
+    networks:
+      - prd-network
+
+  # ── 长期记忆-关系型：PostgreSQL ──
+  postgres:
+    image: postgres:16-alpine
+    container_name: prd-postgres
+    ports:
+      - "5432:5432"
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-prd_agent}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-prd_agent_pass}
+      POSTGRES_DB: ${POSTGRES_DB:-prd_agent}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-prd_agent}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+    networks:
+      - prd-network
+
+  # ── 长期记忆-图谱：Neo4j ──
+  neo4j:
+    image: neo4j:5-community
+    container_name: prd-neo4j
+    ports:
+      - "7474:7474"   # HTTP / Browser
+      - "7687:7687"   # Bolt
+    environment:
+      NEO4J_AUTH: ${NEO4J_AUTH:-neo4j/prd_agent_pass}
+      NEO4J_PLUGINS: '["apoc"]'
+    volumes:
+      - neo4j-data:/data
+      - neo4j-logs:/logs
+    restart: unless-stopped
+    networks:
+      - prd-network
+
+  # ── 长期记忆-向量：ChromaDB（本地） ──
+  chroma:
+    image: chromadb/chroma:latest
+    container_name: prd-chroma
+    ports:
+      - "8001:8000"
+    environment:
+      - ANONYMIZED_TELEMETRY=False
+      - ALLOW_RESET=TRUE
+    volumes:
+      - chroma-data:/chroma/chroma
+    restart: unless-stopped
+    networks:
+      - prd-network
+
+volumes:
+  redis-data:
+  postgres-data:
+  neo4j-data:
+  neo4j-logs:
+  chroma-data:
+  prd-exports:
+
+networks:
+  prd-network:
+    driver: bridge
